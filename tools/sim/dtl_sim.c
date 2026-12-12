@@ -124,7 +124,7 @@ static systime_t chVTGetSystemTimeX(void) { return sim_now; }
 static void chThdSleepMilliseconds(int ms) { sim_now += ms; }
 static freq_t getFrequency(int i) { return frequency0 + (uint64_t)(frequency1 - frequency0) * i / (sweep_points - 1); }
 static freq_t getFrequencyStep(void) { return (frequency1 - frequency0) / (sweep_points - 1); }
-static freq_t get_sweep_frequency(int t) { return t == ST_CENTER ? frequency0 / 2 + frequency1 / 2 : t == ST_START ? frequency0 : frequency1; }
+static freq_t get_sweep_frequency(int t) { return t == ST_CENTER ? frequency0 / 2 + frequency1 / 2 : t == ST_START ? frequency0 : t == ST_SPAN ? frequency1 - frequency0 : frequency1; }
 static float linear(const float *v) { return sqrtf(v[0] * v[0] + v[1] * v[1]); }
 #define VNA_PI 3.14159265358979323846f
 #define vna_atan2f atan2f
@@ -702,7 +702,7 @@ int main(int argc, char **argv) {
   { // UP/DOWN keys page through a list; the jog moves one row
     __typeof__(L) saved = L;
     l_go(LV_BANDS, 0); loop_once();
-    int pages = (DT_BAND_COUNT + L_ROWS - 1) / L_ROWS;
+    int pages = (DT_BAND_COUNT + 1 + L_ROWS - 1) / L_ROWS;   // the bands and the CUSTOM row
     expect("the band list is longer than a page", DT_BAND_COUNT > L_ROWS);
     keyl("DOWN"); expect("DOWN: next page, its first row", L.sel == L_ROWS && L.top == L_ROWS && L.view == LV_BANDS);
     for (int i = 1; i < pages; i++) keyl("DOWN");
@@ -925,6 +925,34 @@ int main(int argc, char **argv) {
 #endif
 #undef WAYOUT
     L.cx_step = 0; l_go(LV_MENU, 0);
+  }
+  printf("CUSTOM: a typed start and stop in the band list (issue #27)\n");
+  {
+#define TYPE(str) do { for (const char *p_ = (str); *p_; p_++) l_kp_press(*p_); } while (0)
+    attached = PART_ANTENNA; n_res = 1; res[0].fr = 9.3e6; res[0].rr = 50; res[0].q = 12;   // a wire that dips outside every ham band
+    l_open_band(5); l_go(LV_CHECK, 0); loop_once();
+    keyl("BANDS"); keyl("UP");
+    expect("UP from the first page of bands: the CUSTOM row", L.view == LV_BANDS && L.sel == L_CUSTOM); screen("bands_custom");
+    keyl("OPEN"); expect("CUSTOM asks for the start", L.view == LV_KEYPAD && L.kp_target == 2); screen("keypad_start");
+    TYPE("8"); keyl("MHz"); expect("then the stop", L.view == LV_KEYPAD && L.kp_target == 3 && !L.kp[0]);
+    TYPE("7.5"); keyl("MHz"); expect("a stop below the start is refused", L.view == LV_KEYPAD && L.kp_err && dt_band == 5); screen("keypad_stop_low");
+    TYPE("<<<11000"); keyl("kHz"); loop_once(); loop_once();
+    expect("8 to 11 MHz: Antenna Check on that sweep, calibrated", L.view == LV_CHECK && dt_band < 0 && frequency0 == 8000000 && frequency1 == 11000000 && (cal_status & CALSTAT_APPLY));
+    expect("the dip at 9.3 MHz is found", L.have && L.res.f_dip > 9250000 && L.res.f_dip < 9350000);
+    screen("check_custom"); live_check("check custom");
+    expect("the last ham band is still the one saved for power-on", (L_CFG_BAND & 0x1F) == 6);
+    tap(120, 137); push(); expect("no MODE on a custom range", L.view == LV_CHECK && dt_target_freq == 0);
+    long_push(); expect("the menu shows CUSTOM", L.view == LV_MENU && !strcmp(l_menu_value(LM_CHECK), "CUSTOM"));
+    L.sel = LM_TUNE; push(); expect("Tune Mode starts on the dip", L.view == LV_TUNE && L.tune_f > 9200000 && L.tune_f < 9400000);
+    long_push(); L.sel = LM_CHART; push(); loop_once();
+    expect("SWR Chart opens on the custom range again", L.view == LV_CHART && frequency0 == 8000000 && frequency1 == 11000000); screen("chart_custom");
+    keyl("BANDS"); expect("BANDS opens on the CUSTOM row", L.view == LV_BANDS && L.sel == L_CUSTOM);
+    keyl("OPEN"); keyl("BACK"); expect("BACK from the number pad: the band list, range kept", L.view == LV_BANDS && L.c_lo == 8000000 && L.c_hi == 11000000);
+    keyl("OPEN"); TYPE("20"); keyl("MHz"); TYPE("60"); keyl("MHz"); loop_once();
+    expect("20 to 60 MHz: no one calibration covers it, NOT CALIBRATED", L.view == LV_CHECK && frequency0 == 20000000 && frequency1 == 60000000 && !(cal_status & CALSTAT_APPLY));
+    keyl("BAND+"); expect("BAND+ from a custom range: the first band", dt_band == 0 && (cal_status & CALSTAT_APPLY));
+    l_open_band(5); res[0].fr = 14.10e6;
+#undef TYPE
   }
   fails += golden_finish(argc, argv);
   printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "ALL PASSED", fails);
